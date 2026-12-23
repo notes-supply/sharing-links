@@ -84,12 +84,10 @@ pub struct Language {
 impl Language {
     /// Translation targets in picker order, from the same list as the parser.
     pub fn all() -> impl Iterator<Item = Self> {
-        include_str!("../../assets/languages.txt")
-            .lines()
-            .filter_map(|line| {
-                let (code, name) = line.split_once(' ')?;
-                Some(Self { code, name })
-            })
+        include_str!("../languages.txt").lines().filter_map(|line| {
+            let (code, name) = line.split_once(' ')?;
+            Some(Self { code, name })
+        })
     }
 
     pub fn parse(code: &str) -> Option<Self> {
@@ -1113,7 +1111,7 @@ mod tests {
         let options: Vec<_> = Language::all().collect();
         assert_eq!(
             options.len(),
-            include_str!("../../assets/languages.txt").lines().count()
+            include_str!("../languages.txt").lines().count()
         );
         assert!(!options.is_empty());
         for (i, language) in options.iter().enumerate() {

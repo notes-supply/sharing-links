@@ -3,7 +3,7 @@ name = "sharing-links"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/notes-supply/sharing-is-caring"
+repository = "https://github.com/notes-supply/sharing-links"
 publish = false
 
 [lib]
