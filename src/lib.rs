@@ -175,7 +175,8 @@ impl Link {
 
     pub fn with_languages(mut self, languages: Vec<Language>) -> Self {
         if !languages.is_empty() && self.post.can_translate() {
-            self.share_path.insert_str(0, &language_prefix(&languages));
+            let path = &self.share_path[language_prefix(&self.languages).len()..];
+            self.share_path = format!("{}{path}", language_prefix(&languages));
             self.languages = languages;
         }
         self
@@ -246,7 +247,10 @@ impl Link {
             ["s", id] => Share::Thread.link(id),
             ["g", id] => Share::Chat.link(id),
             ["site", id] => Share::Site.link(id),
-            ["b", actor, key] => Self::bluesky(&["profile", actor, "post", key]),
+            ["b", actor, key] => Self::bluesky(actor, key, None),
+            ["b", actor, key, photo] => {
+                Self::bluesky(actor, key, Some(index(photo.strip_prefix('p')?, 20)? - 1))
+            }
             ["rd", id] => Self::reddit(id, None),
             ["rd", id, "comment", comment] => Self::reddit(id, Some(comment)),
             ["r", code] => Self::instagram(&["reel", code], params),
@@ -254,7 +258,7 @@ impl Link {
                 Self::youtube("youtube.com", segments, params, fragment)
             }
             [id] if video_id(id) => Self::youtube("youtu.be", segments, params, fragment),
-            ["profile", _, "post", _] => Self::bluesky(segments),
+            ["profile", _, "post", _, ..] => Self::bluesky_path(segments),
             [_, "status" | "statuses", _, ..] | ["i", "web", "status", _] | ["status", _] => {
                 Self::x(segments)
             }
@@ -322,7 +326,7 @@ impl Link {
             | "m.youtube.com"
             | "music.youtube.com"
             | "youtube-nocookie.com" => Self::youtube(host, path, params, fragment),
-            "bsky.app" | "fxbsky.app" => Self::bluesky(path),
+            _ if bluesky_host(host) => Self::bluesky_path(path),
             "claude.ai" => match path {
                 ["artifact", id] => Share::Artifact.link(id),
                 ["public", "artifacts", id] => Share::PublishedArtifact.link(id),
@@ -521,10 +525,7 @@ impl Link {
         })
     }
 
-    fn bluesky(path: &[&str]) -> Option<Self> {
-        let ["profile", actor, "post", key] = path else {
-            return None;
-        };
+    fn bluesky(actor: &str, key: &str, media_index: Option<usize>) -> Option<Self> {
         let actor = actor.to_ascii_lowercase();
         let valid = actor.strip_prefix("did:plc:").map_or_else(
             || actor.contains('.') && handle(&actor, 253, ".-"),
@@ -534,15 +535,37 @@ impl Link {
             return None;
         }
         let original = format!("https://bsky.app/profile/{actor}/post/{key}");
-        let share_path = format!("/b/{actor}/{key}");
-        Some(Self::new(
-            Post::Bluesky {
-                actor,
-                key: key.to_string(),
-            },
-            original,
-            share_path,
-        ))
+        let mut share_path = format!("/b/{actor}/{key}");
+        if let Some(i) = media_index {
+            share_path.push_str(&format!("/p{}", i + 1));
+        }
+        let key = key.to_string();
+        Some(Self {
+            media_index,
+            ..Self::new(Post::Bluesky { actor, key }, original, share_path)
+        })
+    }
+
+    fn bluesky_path(path: &[&str]) -> Option<Self> {
+        let ["profile", actor, "post", key, extra @ ..] = path else {
+            return None;
+        };
+        let (media_index, rest) = match extra {
+            ["photo", n, rest @ ..] => (Some(index(n, 20)? - 1), rest),
+            [i, rest @ ..] if i.bytes().all(|b| b.is_ascii_digit()) => {
+                (Some(i.parse().ok().filter(|i| *i < 20)?), rest)
+            }
+            _ => (None, extra),
+        };
+        let link = Self::bluesky(actor, key, media_index)?;
+        match rest {
+            [] => Some(link),
+            [language] => {
+                let code = language.split('-').next()?;
+                Some(link.with_languages(vec![Language::parse(code)?]))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -661,6 +684,17 @@ pub fn resolve_input(input: &str) -> Option<String> {
         language_prefix(&short.languages),
         short.url
     ))
+}
+
+fn bluesky_host(host: &str) -> bool {
+    let mut name = host;
+    while let [_, b'.', ..] = name.as_bytes() {
+        name = &name[2..];
+    }
+    matches!(
+        name,
+        "bsky.app" | "fxbsky.app" | "xsky.app" | "bskx.app" | "bskyx.app"
+    )
 }
 
 fn reddit_host(host: &str) -> bool {
@@ -1295,6 +1329,86 @@ mod tests {
             assert_eq!(to.post, from.post);
             assert_eq!(to.media_index, from.media_index);
             assert_eq!(to.share_path, short);
+        }
+    }
+
+    #[test]
+    fn bluesky_mirrors_lead_to_the_same_post() {
+        for host in [
+            "bsky.app",
+            "fxbsky.app",
+            "xsky.app",
+            "bskx.app",
+            "bskyx.app",
+            "www.bskx.app",
+            "G.bskx.app",
+            "r.g.bskx.app",
+            "d.fxbsky.app",
+        ] {
+            let url = format!("https://{host}/profile/A.test/post/abc?quality=best");
+            let link = Link::parse(&url).unwrap();
+            assert_eq!(link.share_path, "/b/a.test/abc", "{host}");
+            assert_eq!(link.original, "https://bsky.app/profile/a.test/post/abc");
+            assert!(Link::parse(&format!("https://{host}/profile/a.test")).is_none());
+        }
+        for host in [
+            "api.bskx.app",
+            "bskx.app.evil.test",
+            "g.evil.test",
+            "g.",
+            ".",
+        ] {
+            let url = format!("https://{host}/profile/a.test/post/abc");
+            assert!(Link::parse(&url).is_none(), "{host}");
+        }
+    }
+
+    #[test]
+    fn bluesky_links_keep_the_picture_and_language_they_ask_for() {
+        for [extra, short, index] in [
+            "0 | /b/a.test/abc/p1 | 0",
+            "9/ | /b/a.test/abc/p10 | 9",
+            "photo/2 | /b/a.test/abc/p2 | 1",
+            "en | /en/b/a.test/abc | ",
+            "pt-BR | /pt/b/a.test/abc | ",
+            "1/ja | /ja/b/a.test/abc/p2 | 1",
+            "photo/2/ja | /ja/b/a.test/abc/p2 | 1",
+        ]
+        .map(crate::fixture)
+        {
+            let link = Link::parse(&format!("bskx.app/profile/a.test/post/abc/{extra}")).unwrap();
+            assert_eq!(link.share_path, short);
+            assert_eq!(link.original, "https://bsky.app/profile/a.test/post/abc");
+            assert_eq!(link.media_index, index.parse().ok());
+            let again = Link::parse(short).unwrap();
+            assert_eq!(again.share_path, short);
+            assert_eq!(again.media_index, link.media_index);
+            assert_eq!(again.languages, link.languages);
+        }
+        let link = Link::parse("/sv,es/bskx.app/profile/a.test/post/abc/1/en").unwrap();
+        assert_eq!(link.share_path, "/sv,es/b/a.test/abc/p2");
+        for extra in [
+            "json",
+            "qualities",
+            "liked-by",
+            "xx",
+            "20",
+            "photo",
+            "photo/0",
+            "photo/21",
+            "en/1",
+            "1/en/2",
+        ] {
+            let url = format!("bskx.app/profile/a.test/post/abc/{extra}");
+            assert!(Link::parse(&url).is_none(), "{extra}");
+        }
+        for path in [
+            "/b/a.test/abc/2",
+            "/b/a.test/abc/p0",
+            "/b/a.test/abc/p21",
+            "/b/a.test/abc/p2/en",
+        ] {
+            assert!(Link::parse(path).is_none(), "{path}");
         }
     }
 
