@@ -162,9 +162,8 @@ impl Link {
         if self.media_index.is_some() || !self.original.starts_with("https://x.com/i/status/") {
             return None;
         }
-        let mut direct = Self::x(&[handle.strip_prefix('@')?, "status", id])?;
-        direct.languages.clone_from(&self.languages);
-        Some(direct)
+        let direct = Self::x(&[handle.strip_prefix('@')?, "status", id])?;
+        Some(direct.with_languages(self.languages.clone()))
     }
 
     /// Accept a full URL, a domain and path, or a path after replacing the domain.
@@ -189,7 +188,7 @@ impl Link {
             .split_once('#')
             .map_or((rest, None), |(p, f)| (p, Some(f)));
         let (path, params) = rest.split_once('?').unwrap_or((rest, ""));
-        let mut parts = [""; 9];
+        let mut parts = [""; 10];
         let mut len = 0;
         for part in path.trim_end_matches('/').splitn(parts.len(), '/') {
             *parts.get_mut(len)? = part;
@@ -528,7 +527,10 @@ impl Link {
     fn bluesky(actor: &str, key: &str, media_index: Option<usize>) -> Option<Self> {
         let actor = actor.to_ascii_lowercase();
         let valid = actor.strip_prefix("did:plc:").map_or_else(
-            || actor.contains('.') && handle(&actor, 253, ".-"),
+            || {
+                let host = actor.strip_prefix("did:web:").unwrap_or(&actor);
+                host.contains('.') && handle(host, 253, ".-")
+            },
             |did| handle(did, 24, ""),
         );
         if !valid || !handle(key, 32, "_-") {
@@ -1364,6 +1366,32 @@ mod tests {
     }
 
     #[test]
+    fn bluesky_accounts_go_by_their_number_or_website() {
+        for actor in [
+            "a.test",
+            "did:plc:z72i7hdynmk6r22z27h6tvur",
+            "did:web:a.test",
+        ] {
+            let link = Link::parse(&format!("bsky.app/profile/{actor}/post/abc")).unwrap();
+            assert_eq!(link.share_path, format!("/b/{actor}/abc"));
+            assert!(Link::parse(&link.share_path).is_some());
+        }
+        for actor in ["did:web:a", "did:web:", "did:key:a.test", "did:plc:a.test"] {
+            let url = format!("bsky.app/profile/{actor}/post/abc");
+            assert!(Link::parse(&url).is_none(), "{actor}");
+        }
+    }
+
+    #[test]
+    fn languages_can_change_after_the_author_is_known() {
+        let link = Link::parse("/sv/x/20").unwrap();
+        let direct = link.with_x_author("@jack").unwrap();
+        assert_eq!(direct.share_path, "/sv/x/jack/20");
+        let english = direct.with_languages(vec![Language::parse("en").unwrap()]);
+        assert_eq!(english.share_path, "/en/x/jack/20");
+    }
+
+    #[test]
     fn bluesky_links_keep_the_picture_and_language_they_ask_for() {
         for [extra, short, index] in [
             "0 | /b/a.test/abc/p1 | 0",
@@ -1376,7 +1404,8 @@ mod tests {
         ]
         .map(crate::fixture)
         {
-            let link = Link::parse(&format!("bskx.app/profile/a.test/post/abc/{extra}")).unwrap();
+            let url = format!("https://bskx.app/profile/a.test/post/abc/{extra}");
+            let link = Link::parse(&url).unwrap();
             assert_eq!(link.share_path, short);
             assert_eq!(link.original, "https://bsky.app/profile/a.test/post/abc");
             assert_eq!(link.media_index, index.parse().ok());
